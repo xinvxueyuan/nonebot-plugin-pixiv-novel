@@ -743,3 +743,87 @@ async def test_user_novels_raises_instead_of_silently_returning_empty(monkeypatc
 
     with pytest.raises(PixivError):
         await client.user_novels(12345)
+
+
+# ══════════════════════════════════════════════════════════════════
+# 重建 / 失效时关闭旧会话（fd 泄漏回归）
+# ══════════════════════════════════════════════════════════════════
+
+
+def test_expired_api_closes_old_session_before_rebuild(monkeypatch):
+    """回归：TTL 到期重建前必须 `requests.close()` 旧会话。
+
+    不关会话 → 每 `_AUTH_TTL_SECONDS` 漏 1 个 socket/fd（cloudscraper 的循环引用
+    让 `del` + gc 也收不走），几天后 `Max open files` 1024 打满 → sqlite
+    "unable to open database file"。
+    """
+    closed = []
+    made = []
+
+    class FakeSession:
+        def close(self):
+            closed.append(self)
+
+    class FakeAPI:
+        def __init__(self, **kwargs):
+            self.requests = FakeSession()
+            made.append(self)
+
+        def auth(self, refresh_token):
+            pass
+
+    monkeypatch.setattr(pixiv_client, "AppPixivAPI", FakeAPI)
+    client = PixivClient("tok", "")
+    first = client._get_api()
+    client._auth_at -= pixiv_client._AUTH_TTL_SECONDS + 1
+    second = client._get_api()
+
+    assert second is not first
+    assert made[0] is first
+    assert closed == [first.requests]
+
+
+def test_invalidate_api_closes_session(monkeypatch):
+    """错误载荷/异常触发的 `_invalidate_api()` 同样要关会话，不能只置 None。"""
+    closed = []
+
+    class FakeSession:
+        def close(self):
+            closed.append(1)
+
+    class FakeAPI:
+        def __init__(self, **kwargs):
+            self.requests = FakeSession()
+
+        def auth(self, refresh_token):
+            pass
+
+    monkeypatch.setattr(pixiv_client, "AppPixivAPI", FakeAPI)
+    client = PixivClient("tok", "")
+    client._get_api()
+    client._invalidate_api()
+
+    assert closed == [1]
+    assert client._api is None
+
+
+def test_build_api_closes_session_when_auth_fails(monkeypatch):
+    """auth() 抛异常时也不能漏会话（会话已建好，只是鉴权失败）。"""
+    closed = []
+
+    class FakeSession:
+        def close(self):
+            closed.append(1)
+
+    class FakeAPI:
+        def __init__(self, **kwargs):
+            self.requests = FakeSession()
+
+        def auth(self, refresh_token):
+            raise RuntimeError("auth failed")
+
+    monkeypatch.setattr(pixiv_client, "AppPixivAPI", FakeAPI)
+    with pytest.raises(RuntimeError):
+        build_api("tok", "")
+
+    assert closed == [1]

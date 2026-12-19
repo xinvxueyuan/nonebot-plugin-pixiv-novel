@@ -1,6 +1,6 @@
 [project]
 name = "nonebot-plugin-pixiv-novel"
-version = "0.1.1"
+version = "0.1.2"
 description = "pixiv 小说订阅推送插件：按作者订阅、新作推送、拉取全文"
 readme = "README.md"
 license = { text = "MIT" }
